@@ -147,6 +147,26 @@ async function showStory(s){
   box.append(btn('✕ Close',async()=>box.remove()),el('h2',s.profiles.name),await player(s));
   document.body.append(box);
 }
+function gistyReply(t){
+  const q=t.toLowerCase(),has=r=>r.test(q),any=list=>list[Math.floor(Math.random()*list.length)];
+  if(has(/\b(hi|hello|hey|how far|good (morning|afternoon|evening))\b/))return 'How far! 👋 Wetin dey?';
+  if(has(/how are you|how you dey/))return 'I dey kampe 😄 How you dey?';
+  if(has(/what (do|can) you|who are you|your name|help/))return 'I be Gisty 🤖 I fit tell jokes, give the time and date, and show you how to post, chat, add stories or reels, and report.';
+  if(has(/joke|laugh/))return any(['Why was the computer cold? It left its Windows open 🥶','Why did the phone wear glasses? It lost its contacts 👓','Why was the maths book sad? It had too many problems 📘']);
+  if(has(/\btime\b/))return 'It is '+new Date().toLocaleTimeString()+' ⏰';
+  if(has(/date|today/))return 'Today is '+new Date().toDateString()+' 📅';
+  if(has(/reel/))return 'Tap 🎬 Reels, then Add a reel. Keep it under 20 MB.';
+  if(has(/story|stories/))return 'Go to 💬 Chats and tap Your story ➕';
+  if(has(/post|moment/))return 'Tap ✨ Moments, write your gist, then tap Post.';
+  if(has(/message|dm|chat/))return 'Go to 💬 Chats and tap a person.';
+  if(has(/dark|black|light|theme/))return 'Use the button at the top right 🌓';
+  if(has(/profile|username|link/))return 'Open 👤 Profile to edit your details or copy your link.';
+  if(has(/report/))return 'Open 👤 Profile, then Report a problem 🚩';
+  if(has(/thank/))return 'No wahala 🙌';
+  if(has(/christmas/))return 'Merry Christmas! 🎄✨';
+  if(has(/bye|later/))return 'Bye bye! 👋';
+  return 'I never learn that one 😅 Ask me "What can you do?"';
+}
 async function botChat(){
   start();
   const list=el('div'),box=input('Ask Gisty');
@@ -154,7 +174,7 @@ async function botChat(){
   say('How far! I be Gisty 🤖 Ask me for a joke or the time.');
   const send=btn('Send',async()=>{
     const t=box.value.trim();if(!t)return;say(t,true);box.value='';
-    say(/joke/i.test(t)?'Why was the computer cold? It left its Windows open 🥶':/time/i.test(t)?'It is '+new Date().toLocaleTimeString()+' ⏰':/report/i.test(t)?'Open Profile, then Report a problem 🚩':'I never learn that one 😅 Try: joke, time or report.');
+    say(gistyReply(t));
   });
   box.onkeydown=e=>{if(e.key==='Enter')send.click()};
   view.replaceChildren(btn('← Back',chats,'plain'),el('h2','Gisty 🤖'),list,box,send);
