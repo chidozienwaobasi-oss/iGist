@@ -133,13 +133,42 @@ async function player(m){
   if(m.video){x.controls=true;x.playsInline=true;x.preload='metadata'}else x.alt='Story';
   return x;
 }
-async function reels(){
+let savedReels=false;
+async function reels(only){
   const mine=start();
-  const rows=check(await db.from('media').select('*,profiles(name)').eq('kind','reel').order('id',{ascending:false}).limit(10));
-  const cards=await Promise.all(rows.map(async r=>{const c=el('div',null,'card');c.append(el('strong',r.profiles.name),await player(r));return c}));
+  let q=db.from('media').select('*,profiles!media_user_id_fkey(name),media_likes(user_id),media_saves(user_id),media_comments(id,body,profiles(name))').eq('kind','reel');
+  if(only)q=q.eq('id',only);
+  const rows=check(await q.order('id',{ascending:false}).limit(30));
+  const list=(savedReels&&!only?rows.filter(r=>r.media_saves.length):rows).slice(0,10);
+  const cards=await Promise.all(list.map(reelCard));
   if(mine!==screen)return;
-  view.replaceChildren(el('h2','Reels 🎬'),btn('➕ Add a reel',async()=>upload('reel',reels)),...cards);
-  if(!rows.length)view.append(el('p','No reels yet.'));
+  view.replaceChildren(el('h2','Reels 🎬'),btn('➕ Add a reel',async()=>upload('reel',reels)),' ',
+    btn(savedReels||only?'📚 All reels':'🔖 Saved',async()=>{savedReels=only?false:!savedReels;await reels()},'plain'),...cards);
+  if(!list.length)view.append(el('p',savedReels?'No saved reels yet.':'No reels here yet.'));
+}
+async function reelCard(r){
+  const card=el('div',null,'card'),bar=el('div',null,'actions'),thread=el('div');
+  let liked=r.media_likes.some(l=>l.user_id===me.id),likes=r.media_likes.length,saved=r.media_saves.length>0,count=r.media_comments.length;
+  const set=async(table,on)=>check(on?await db.from(table).insert({media_id:r.id}):await db.from(table).delete().eq('media_id',r.id).eq('user_id',me.id));
+  const like=btn((liked?'❤️ ':'🤍 ')+likes,async()=>{await set('media_likes',!liked);liked=!liked;likes+=liked?1:-1;like.textContent=(liked?'❤️ ':'🤍 ')+likes},'plain');
+  const talk=btn('💬 '+count,async()=>{thread.hidden=!thread.hidden},'plain');
+  const send=btn('📤 Share',async()=>{
+    const url=location.href.split('#')[0]+'#r/'+r.id;
+    if(navigator.share){try{await navigator.share({title:'iGist reel',url})}catch(e){if(e.name!=='AbortError')throw e}}
+    else{await navigator.clipboard.writeText(url);toast('Link copied')}
+  },'plain');
+  const keep=btn(saved?'✅ Saved':'🔖 Save',async()=>{await set('media_saves',!saved);saved=!saved;keep.textContent=saved?'✅ Saved':'🔖 Save'},'plain');
+  const notes=el('div'),reply=input('Write a comment');reply.maxLength=500;
+  r.media_comments.sort((x,y)=>x.id-y.id).forEach(c=>notes.append(el('p',c.profiles.name+': '+c.body)));
+  thread.append(notes,reply,btn('Reply',async()=>{
+    const body=reply.value.trim();if(!body)return;
+    check(await db.from('media_comments').insert({media_id:r.id,body}));
+    notes.append(el('p','You: '+body));reply.value='';talk.textContent='💬 '+(++count);
+  }));
+  thread.hidden=true;
+  bar.append(like,talk,send,keep);
+  card.append(el('strong',r.profiles.name),await player(r),bar,thread);
+  return card;
 }
 function story(label,icon,fn){const b=btn('',fn,'story');b.append(el('span',icon,'ring'),label);return b}
 async function showStory(s){
@@ -186,7 +215,7 @@ function personButton(p){
 async function chats(){
   const mine=start();
   const people=check(await db.from('profiles').select('*').neq('id',me.id).order('username').limit(100));
-  const stories=check(await db.from('media').select('*,profiles(name)').eq('kind','story').gt('created_at',new Date(Date.now()-864e5).toISOString()).order('id',{ascending:false}).limit(30));
+  const stories=check(await db.from('media').select('*,profiles!media_user_id_fkey(name)').eq('kind','story').gt('created_at',new Date(Date.now()-864e5).toISOString()).order('id',{ascending:false}).limit(30));
   if(mine!==screen)return;
   const row=el('div',null,'stories');
   row.append(story('Your story','➕',async()=>upload('story',chats)),...stories.map(s=>story(s.profiles.name,avatar(s.user_id),()=>showStory(s))));
@@ -246,6 +275,8 @@ function report(){
   }));
 }
 async function linked(){
+  const reel=location.hash.match(/^#r\/(\d+)$/);
+  if(reel){mark('reels');return reels(Number(reel[1]))}
   const m=location.hash.match(/^#u\/([a-z0-9_]+)$/);
   if(!m)return chats();
   const mine=start();
@@ -256,7 +287,7 @@ async function linked(){
   if(p.id!==me.id)view.append(btn('💬 Message',()=>chat(p)));
 }
 
-const pages={chats,feed,reels,profile};
+const pages={chats,feed,reels:()=>reels(),profile};
 nav.querySelectorAll('button').forEach(b=>b.onclick=()=>{mark(b.dataset.go);pages[b.dataset.go]().catch(e=>toast(e.message))});
 mark('chats');
 
