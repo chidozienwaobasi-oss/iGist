@@ -26,6 +26,16 @@ small{color:var(--muted)}
 nav{position:fixed;left:0;right:0;bottom:0;display:flex;justify-content:center;gap:6px;padding:10px;background:var(--card);border-top:1px solid var(--line)}
 nav[hidden]{display:none}
 .toast{position:fixed;left:14px;right:14px;bottom:90px;margin:auto;max-width:420px;padding:12px;border-radius:12px;background:var(--text);color:var(--bg);text-align:center}
+.stories{display:flex;gap:12px;overflow-x:auto;padding:8px 0}
+.story{flex:none;width:76px;background:none;color:var(--text);border:0;padding:0;font-size:12px;overflow:hidden;text-overflow:ellipsis}
+.ring{display:grid;place-items:center;width:62px;height:62px;margin:0 auto 4px;border:3px solid var(--main);border-radius:50%;font-size:26px;background:var(--card)}
+.face{float:left;display:grid;place-items:center;width:44px;height:44px;margin-right:12px;border-radius:50%;border:1px solid var(--line);font-size:22px}
+.actions{display:flex;flex-wrap:wrap;gap:6px}.actions button{font-size:14px;padding:8px 11px}
+video,img{display:block;width:100%;max-height:65vh;object-fit:contain;border-radius:14px;margin:8px 0}
+.viewer{position:fixed;inset:0;z-index:5;display:flex;flex-direction:column;justify-content:center;padding:16px;background:#000;color:#fff;text-align:center}
+nav{gap:4px}nav button{flex:1;max-width:110px;font-size:12px;padding:9px 4px;border:0}
+nav button:not([aria-current]){background:transparent;color:var(--muted)}
+nav button[aria-current]{background:var(--main);color:var(--on)}
 </style>
 </head>
 <body>
@@ -33,7 +43,7 @@ nav[hidden]{display:none}
 <header><h1>iGist</h1><button id="theme" class="plain"></button></header>
 <main id="view">Loading…</main>
 </div>
-<nav id="nav" hidden><button class="plain" data-go="chats">💬 Chats</button><button class="plain" data-go="feed">✨ Moments</button><button class="plain" data-go="profile">👤 Profile</button></nav>
+<nav id="nav" hidden><button class="plain" data-go="chats">💬 Chats</button><button class="plain" data-go="feed">✨ Moments</button><button class="plain" data-go="reels">🎬 Reels</button><button class="plain" data-go="profile">👤 Profile</button></nav>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <script>
 const view=document.getElementById('view'),nav=document.getElementById('nav'),themeBtn=document.getElementById('theme');
@@ -45,6 +55,7 @@ function input(hint,type='text'){const i=el(type==='area'?'textarea':'input');if
 function toast(m){const t=el('div',m,'toast');document.body.append(t);setTimeout(()=>t.remove(),3500)}
 function check({data,error}){if(error)throw new Error(error.message);return data}
 function start(){openChat=null;return ++screen}
+function mark(name){nav.querySelectorAll('button').forEach(b=>b.dataset.go===name?b.setAttribute('aria-current','page'):b.removeAttribute('aria-current'))}
 
 function setTheme(dark){document.documentElement.dataset.theme=dark?'dark':'light';themeBtn.textContent=dark?'☀️ Light':'🖤 Black'}
 themeBtn.onclick=()=>setTheme(document.documentElement.dataset.theme!=='dark');
@@ -64,32 +75,105 @@ function auth(){
   view.replaceChildren(card);
 }
 
+let onlySaved=false;
+const opened=new Set();
+const avatar=id=>['🦊','🐼','🦁','🐨','🐸','🦉'][parseInt(id.slice(0,2),16)%6];
+async function share(text){
+  try{if(navigator.share)await navigator.share({text});else{await navigator.clipboard.writeText(text);toast('Copied')}}
+  catch(e){if(e.name!=='AbortError')throw e}
+}
 async function feed(){
   const mine=start();
-  const posts=check(await db.from('posts').select('*,profiles(name,username)').order('created_at',{ascending:false}).limit(50));
+  const posts=check(await db.from('posts').select('*,profiles!posts_user_id_fkey(name,username),likes(user_id),saves(user_id),comments(id,body,profiles(name))').order('created_at',{ascending:false}).limit(50));
   if(mine!==screen)return;
   const box=input('What is happening?','area');box.maxLength=1000;
-  view.replaceChildren(box,btn('Post',async()=>{const body=box.value.trim();if(!body)return;check(await db.from('posts').insert({body}));await feed()}));
-  if(!posts.length)view.append(el('p','No posts yet. Write the first one!'));
-  posts.forEach(p=>{
-    const card=el('div',null,'card');
-    card.append(el('strong',p.profiles.name),' ',el('small','@'+p.profiles.username),el('p',p.body));
-    if(p.user_id===me.id)card.append(btn('🗑️ Delete',async()=>{if(!confirm('Delete this post?'))return;check(await db.from('posts').delete().eq('id',p.id));await feed()},'plain'));
+  view.replaceChildren(box,btn('Post',async()=>{const body=box.value.trim();if(!body)return;check(await db.from('posts').insert({body}));onlySaved=false;await feed()}),' ',
+    btn(onlySaved?'📚 Show all':'🔖 Saved',async()=>{onlySaved=!onlySaved;await feed()},'plain'));
+  const list=posts.filter(p=>!onlySaved||p.saves.length);
+  if(!list.length)view.append(el('p',onlySaved?'Nothing saved yet.':'No posts yet. Write the first one!'));
+  list.forEach(p=>{
+    const card=el('div',null,'card'),bar=el('div',null,'actions');
+    const liked=p.likes.some(l=>l.user_id===me.id),saved=p.saves.length>0;
+    const toggle=(table,on)=>async()=>{
+      check(on?await db.from(table).delete().eq('post_id',p.id).eq('user_id',me.id):await db.from(table).insert({post_id:p.id}));
+      await feed();
+    };
+    const thread=el('div'),reply=input('Write a comment');reply.maxLength=500;
+    p.comments.sort((x,y)=>x.id-y.id).forEach(c=>thread.append(el('p',c.profiles.name+': '+c.body)));
+    thread.append(reply,btn('Reply',async()=>{const body=reply.value.trim();if(!body)return;check(await db.from('comments').insert({post_id:p.id,body}));await feed()}));
+    thread.hidden=!opened.has(p.id);
+    bar.append(
+      btn((liked?'❤️ ':'🤍 ')+p.likes.length,toggle('likes',liked),'plain'),
+      btn('💬 '+p.comments.length,async()=>{thread.hidden=!thread.hidden;thread.hidden?opened.delete(p.id):opened.add(p.id)},'plain'),
+      btn('📤 Share',()=>share(p.profiles.name+': '+p.body),'plain'),
+      btn(saved?'✅ Saved':'🔖 Save',toggle('saves',saved),'plain'));
+    if(p.user_id===me.id)bar.append(btn('🗑️',async()=>{if(!confirm('Delete this post?'))return;check(await db.from('posts').delete().eq('id',p.id));await feed()},'plain'));
+    card.append(el('span',avatar(p.user_id),'face'),el('strong',p.profiles.name),el('br'),el('small','@'+p.profiles.username),el('p',p.body),bar,thread);
     view.append(card);
   });
 }
-
+function upload(kind,done){
+  const pick=el('input');pick.type='file';pick.accept=kind==='reel'?'video/mp4,video/webm,video/quicktime':'image/jpeg,image/png,image/webp,video/mp4,video/webm';
+  pick.onchange=async()=>{
+    const f=pick.files[0];if(!f)return;
+    try{
+      if(f.size>20*1024*1024)throw new Error('Choose a file under 20 MB');
+      toast('Uploading…');
+      const path=me.id+'/'+Date.now();
+      check(await db.storage.from('media').upload(path,f,{contentType:f.type}));
+      check(await db.from('media').insert({kind,path,video:f.type.startsWith('video')}));
+      await done();
+    }catch(e){toast(e.message)}
+  };
+  pick.click();
+}
+async function player(m){
+  const x=el(m.video?'video':'img');
+  x.src=check(await db.storage.from('media').createSignedUrl(m.path,3600)).signedUrl;
+  if(m.video){x.controls=true;x.playsInline=true;x.preload='metadata'}else x.alt='Story';
+  return x;
+}
+async function reels(){
+  const mine=start();
+  const rows=check(await db.from('media').select('*,profiles(name)').eq('kind','reel').order('id',{ascending:false}).limit(10));
+  const cards=await Promise.all(rows.map(async r=>{const c=el('div',null,'card');c.append(el('strong',r.profiles.name),await player(r));return c}));
+  if(mine!==screen)return;
+  view.replaceChildren(el('h2','Reels 🎬'),btn('➕ Add a reel',async()=>upload('reel',reels)),...cards);
+  if(!rows.length)view.append(el('p','No reels yet.'));
+}
+function story(label,icon,fn){const b=btn('',fn,'story');b.append(el('span',icon,'ring'),label);return b}
+async function showStory(s){
+  const box=el('div',null,'viewer');
+  box.append(btn('✕ Close',async()=>box.remove()),el('h2',s.profiles.name),await player(s));
+  document.body.append(box);
+}
+async function botChat(){
+  start();
+  const list=el('div'),box=input('Ask Gisty');
+  const say=(t,mine)=>list.append(el('div',t,'msg'+(mine?' mine':'')));
+  say('How far! I be Gisty 🤖 Ask me for a joke or the time.');
+  const send=btn('Send',async()=>{
+    const t=box.value.trim();if(!t)return;say(t,true);box.value='';
+    say(/joke/i.test(t)?'Why was the computer cold? It left its Windows open 🥶':/time/i.test(t)?'It is '+new Date().toLocaleTimeString()+' ⏰':/report/i.test(t)?'Open Profile, then Report a problem 🚩':'I never learn that one 😅 Try: joke, time or report.');
+  });
+  box.onkeydown=e=>{if(e.key==='Enter')send.click()};
+  view.replaceChildren(btn('← Back',chats,'plain'),el('h2','Gisty 🤖'),list,box,send);
+}
 function personButton(p){
   const b=btn('',()=>chat(p),'card person plain');
-  b.append(el('strong',p.name),el('br'),el('small','@'+p.username));return b;
+  b.append(el('span',avatar(p.id),'face'),el('strong',p.name),el('br'),el('small','@'+p.username));return b;
 }
 async function chats(){
   const mine=start();
   const people=check(await db.from('profiles').select('*').neq('id',me.id).order('username').limit(100));
+  const stories=check(await db.from('media').select('*,profiles(name)').eq('kind','story').gt('created_at',new Date(Date.now()-864e5).toISOString()).order('id',{ascending:false}).limit(30));
   if(mine!==screen)return;
+  const row=el('div',null,'stories');
+  row.append(story('Your story','➕',async()=>upload('story',chats)),...stories.map(s=>story(s.profiles.name,avatar(s.user_id),()=>showStory(s))));
   const search=input('🔍 Search people');
   search.oninput=()=>view.querySelectorAll('.person').forEach(p=>p.hidden=!p.textContent.toLowerCase().includes(search.value.toLowerCase()));
-  view.replaceChildren(el('h2','Chats'),search,...people.map(personButton));
+  const bot=btn('',botChat,'card person plain');bot.append(el('span','🤖','face'),el('strong','Gisty'),el('br'),el('small','Your mini chat buddy'));
+  view.replaceChildren(row,el('h2','Chats'),search,bot,...people.map(personButton));
   if(!people.length)view.append(el('p','No one else has joined yet.'));
 }
 async function chat(person){
@@ -152,8 +236,9 @@ async function linked(){
   if(p.id!==me.id)view.append(btn('💬 Message',()=>chat(p)));
 }
 
-const pages={chats,feed,profile};
-nav.querySelectorAll('button').forEach(b=>b.onclick=()=>pages[b.dataset.go]().catch(e=>toast(e.message)));
+const pages={chats,feed,reels,profile};
+nav.querySelectorAll('button').forEach(b=>b.onclick=()=>{mark(b.dataset.go);pages[b.dataset.go]().catch(e=>toast(e.message))});
+mark('chats');
 
 if(!window.supabase){view.textContent='Could not load. Check your internet and refresh.'}
 else{
@@ -169,5 +254,6 @@ else{
   addEventListener('hashchange',()=>{if(me)linked().catch(e=>toast(e.message))});
 }
 </script>
+<!-- Cloudflare Web Analytics --><script type='module' src='https://static.cloudflareinsights.com/beacon.min.js' data-cf-beacon='{"token": "8178bcfcfba24830b2d9eb0acf49220a"}'></script><!-- End Cloudflare Web Analytics -->
 </body>
 </html>
