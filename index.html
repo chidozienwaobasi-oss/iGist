@@ -1,0 +1,173 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>iGist</title>
+<style>
+:root{color-scheme:light;--bg:#f6f5fa;--card:#fff;--text:#17131f;--muted:#6f687c;--line:#e7e4ee;--main:#6d35de;--on:#fff}
+:root[data-theme="dark"]{color-scheme:dark;--bg:#000;--card:#0d0d10;--text:#f7f5fb;--muted:#a19cad;--line:#232228;--main:#a98bff;--on:#10081f}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font-family:system-ui,sans-serif}
+.wrap{max-width:560px;margin:auto;padding:0 14px 90px}
+header{position:sticky;top:0;display:flex;justify-content:space-between;align-items:center;padding:14px 0;background:var(--bg);border-bottom:1px solid var(--line)}
+h1{margin:0;font-size:28px;letter-spacing:-1px}
+button,input,select,textarea{font:inherit;color:inherit}
+button{border:1px solid var(--line);border-radius:12px;padding:10px 14px;background:var(--main);color:var(--on);font-weight:600;cursor:pointer}
+button.plain{background:var(--card);color:var(--text)}
+button:disabled{opacity:.5}
+input,select,textarea{display:block;width:100%;min-width:0;margin:8px 0;padding:11px;border-radius:12px;border:1px solid var(--line);background:var(--card)}
+textarea{min-height:90px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:14px;margin:10px 0;overflow-wrap:anywhere}
+.person{display:block;width:100%;text-align:left}
+.msg{width:fit-content;max-width:80%;margin:8px 0;padding:10px 14px;border-radius:18px;background:var(--card);border:1px solid var(--line);overflow-wrap:anywhere;white-space:pre-wrap}
+.mine{margin-left:auto;background:var(--main);color:var(--on)}
+small{color:var(--muted)}
+nav{position:fixed;left:0;right:0;bottom:0;display:flex;justify-content:center;gap:6px;padding:10px;background:var(--card);border-top:1px solid var(--line)}
+nav[hidden]{display:none}
+.toast{position:fixed;left:14px;right:14px;bottom:90px;margin:auto;max-width:420px;padding:12px;border-radius:12px;background:var(--text);color:var(--bg);text-align:center}
+</style>
+</head>
+<body>
+<div class="wrap">
+<header><h1>iGist</h1><button id="theme" class="plain"></button></header>
+<main id="view">Loading…</main>
+</div>
+<nav id="nav" hidden><button class="plain" data-go="chats">💬 Chats</button><button class="plain" data-go="feed">✨ Moments</button><button class="plain" data-go="profile">👤 Profile</button></nav>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<script>
+const view=document.getElementById('view'),nav=document.getElementById('nav'),themeBtn=document.getElementById('theme');
+let db,me=null,openChat=null,screen=0;
+
+function el(tag,text,cls){const e=document.createElement(tag);if(text!=null)e.textContent=text;if(cls)e.className=cls;return e}
+function btn(text,fn,cls){const b=el('button',text,cls);b.onclick=async()=>{b.disabled=true;try{await fn()}catch(e){toast(e.message)}finally{b.disabled=false}};return b}
+function input(hint,type='text'){const i=el(type==='area'?'textarea':'input');if(type!=='area')i.type=type;i.placeholder=hint;i.setAttribute('aria-label',hint);return i}
+function toast(m){const t=el('div',m,'toast');document.body.append(t);setTimeout(()=>t.remove(),3500)}
+function check({data,error}){if(error)throw new Error(error.message);return data}
+function start(){openChat=null;return ++screen}
+
+function setTheme(dark){document.documentElement.dataset.theme=dark?'dark':'light';themeBtn.textContent=dark?'☀️ Light':'🖤 Black'}
+themeBtn.onclick=()=>setTheme(document.documentElement.dataset.theme!=='dark');
+setTheme(matchMedia('(prefers-color-scheme: dark)').matches);
+
+function auth(){
+  start();nav.hidden=true;
+  const card=el('div',null,'card'),email=input('Email','email'),pass=input('Password (8+ characters)','password');
+  const creds=()=>({email:email.value.trim(),password:pass.value});
+  card.append(el('h2','Welcome to iGist 👋'),email,pass,
+    btn('Log in',async()=>{check(await db.auth.signInWithPassword(creds()))}),' ',
+    btn('Create account',async()=>{
+      if(pass.value.length<8)return toast('Use at least 8 characters');
+      const data=check(await db.auth.signUp(creds()));
+      if(!data.session)toast('Check your email to confirm your account');
+    },'plain'));
+  view.replaceChildren(card);
+}
+
+async function feed(){
+  const mine=start();
+  const posts=check(await db.from('posts').select('*,profiles(name,username)').order('created_at',{ascending:false}).limit(50));
+  if(mine!==screen)return;
+  const box=input('What is happening?','area');box.maxLength=1000;
+  view.replaceChildren(box,btn('Post',async()=>{const body=box.value.trim();if(!body)return;check(await db.from('posts').insert({body}));await feed()}));
+  if(!posts.length)view.append(el('p','No posts yet. Write the first one!'));
+  posts.forEach(p=>{
+    const card=el('div',null,'card');
+    card.append(el('strong',p.profiles.name),' ',el('small','@'+p.profiles.username),el('p',p.body));
+    if(p.user_id===me.id)card.append(btn('🗑️ Delete',async()=>{if(!confirm('Delete this post?'))return;check(await db.from('posts').delete().eq('id',p.id));await feed()},'plain'));
+    view.append(card);
+  });
+}
+
+function personButton(p){
+  const b=btn('',()=>chat(p),'card person plain');
+  b.append(el('strong',p.name),el('br'),el('small','@'+p.username));return b;
+}
+async function chats(){
+  const mine=start();
+  const people=check(await db.from('profiles').select('*').neq('id',me.id).order('username').limit(100));
+  if(mine!==screen)return;
+  const search=input('🔍 Search people');
+  search.oninput=()=>view.querySelectorAll('.person').forEach(p=>p.hidden=!p.textContent.toLowerCase().includes(search.value.toLowerCase()));
+  view.replaceChildren(el('h2','Chats'),search,...people.map(personButton));
+  if(!people.length)view.append(el('p','No one else has joined yet.'));
+}
+async function chat(person){
+  const mine=start(),list=el('div'),box=input('Type a message');box.maxLength=2000;
+  const send=btn('Send',async()=>{
+    const body=box.value.trim();if(!body)return;
+    check(await db.from('messages').insert({recipient_id:person.id,body}));
+    box.value='';await openChat.load();
+  });
+  box.onkeydown=e=>{if(e.key==='Enter'&&!send.disabled)send.click()};
+  view.replaceChildren(btn('← Back',chats,'plain'),el('h2',person.name),list,box,send);
+  let latest=0;
+  openChat={async load(){
+    const n=++latest,a=me.id,b=person.id;
+    const rows=check(await db.from('messages').select('*')
+      .or(`and(sender_id.eq.${a},recipient_id.eq.${b}),and(sender_id.eq.${b},recipient_id.eq.${a})`)
+      .order('id',{ascending:false}).limit(100));
+    if(mine!==screen||n!==latest)return;
+    list.replaceChildren(...rows.reverse().map(m=>el('div',m.body,'msg'+(m.sender_id===a?' mine':''))));
+    window.scrollTo(0,document.body.scrollHeight);
+  }};
+  await openChat.load();
+}
+
+async function profile(){
+  const mine=start();
+  const p=check(await db.from('profiles').select('*').eq('id',me.id).single());
+  if(mine!==screen)return;
+  const card=el('div',null,'card'),name=input('Name'),user=input('Username'),bio=input('Bio');
+  name.value=p.name;user.value=p.username;bio.value=p.bio;
+  const link=location.href.split('#')[0]+'#u/'+p.username;
+  card.append(el('h2','Your profile'),name,user,bio,
+    btn('💾 Save',async()=>{
+      check(await db.from('profiles').update({name:name.value.trim(),username:user.value.trim().toLowerCase(),bio:bio.value.trim()}).eq('id',me.id));
+      toast('Saved');await profile();
+    }),' ',
+    btn('🔗 Copy profile link',async()=>{await navigator.clipboard.writeText(link);toast('Link copied')},'plain'),
+    el('p',link));
+  view.replaceChildren(card,btn('🚩 Report a problem',report,'plain'),' ',btn('Log out',async()=>{check(await db.auth.signOut())},'plain'));
+}
+function report(){
+  start();
+  const why=el('select'),details=input('Who or what is this about?','area');details.maxLength=1000;
+  why.setAttribute('aria-label','Reason');
+  ['Spam','Bullying or harassment','Fake account','Harmful content','App bug'].forEach(t=>why.append(el('option',t)));
+  view.replaceChildren(btn('← Back',profile,'plain'),el('h2','Report 🚩'),why,details,btn('Submit report',async()=>{
+    const text=details.value.trim();if(!text)return toast('Add some details first');
+    check(await db.from('reports').insert({reason:why.value,details:text}));
+    details.value='';toast('Report sent');
+  }));
+}
+async function linked(){
+  const m=location.hash.match(/^#u\/([a-z0-9_]+)$/);
+  if(!m)return chats();
+  const mine=start();
+  const p=check(await db.from('profiles').select('*').eq('username',m[1]).maybeSingle());
+  if(mine!==screen)return;
+  if(!p)return chats();
+  view.replaceChildren(el('h2',p.name),el('p','@'+p.username),el('p',p.bio));
+  if(p.id!==me.id)view.append(btn('💬 Message',()=>chat(p)));
+}
+
+const pages={chats,feed,profile};
+nav.querySelectorAll('button').forEach(b=>b.onclick=()=>pages[b.dataset.go]().catch(e=>toast(e.message)));
+
+if(!window.supabase){view.textContent='Could not load. Check your internet and refresh.'}
+else{
+  db=supabase.createClient('https://sjkxruwdyevanifheiwn.supabase.co','sb_publishable_gAWHII1ouecLsivVrPuZMg_IkMPB-US');
+  db.auth.onAuthStateChange((event,session)=>setTimeout(()=>{
+    const user=session?.user??null;
+    if(user&&me?.id===user.id)return;
+    me=user;
+    if(!me)return auth();
+    nav.hidden=false;linked().catch(e=>toast(e.message));
+  }));
+  db.channel('dm').on('postgres_changes',{event:'INSERT',schema:'public',table:'messages'},()=>openChat?.load().catch(e=>toast(e.message))).subscribe();
+  addEventListener('hashchange',()=>{if(me)linked().catch(e=>toast(e.message))});
+}
+</script>
+</body>
+</html>
