@@ -29,8 +29,8 @@ small{color:var(--muted)}
 nav{position:fixed;left:0;right:0;bottom:0;display:flex;justify-content:center;gap:6px;padding:10px;background:var(--card);border-top:1px solid var(--line)}
 nav[hidden]{display:none}
 .toast{position:fixed;left:14px;right:14px;bottom:90px;margin:auto;max-width:420px;padding:12px;border-radius:12px;background:var(--text);color:var(--bg);text-align:center}
-.stories{display:flex;gap:12px;overflow-x:auto;padding:8px 0}
-.story{flex:none;width:76px;background:none;color:var(--text);border:0;padding:0;font-size:12px;overflow:hidden;text-overflow:ellipsis}
+.stories{display:flex;align-items:flex-start;gap:12px;overflow-x:auto;padding:8px 0}
+.story{flex:none;width:76px;background:none;color:var(--text);border:0;padding:0;font-size:12px;text-align:center;overflow:hidden;text-overflow:ellipsis;display:flex;flex-direction:column;align-items:center}
 .ring{display:grid;place-items:center;width:62px;height:62px;margin:0 auto 4px;border:3px solid var(--main);border-radius:50%;font-size:26px;background:var(--card)}
 .face{float:left;display:grid;place-items:center;width:44px;height:44px;margin-right:12px;border-radius:50%;border:1px solid var(--line);font-size:22px}
 .actions{display:flex;flex-wrap:wrap;gap:6px}.actions button{font-size:14px;padding:8px 11px}
@@ -66,14 +66,20 @@ setTheme(matchMedia('(prefers-color-scheme: dark)').matches);
 
 function auth(){
   start();nav.hidden=true;
-  const card=el('div',null,'card'),email=input('Email','email'),pass=input('Password (8+ characters)','password');
+  const card=el('div',null,'card'),email=input('Email','email'),pass=input('Password (8+ characters)','password'),user=input('Username (for new accounts, e.g. chidozie)');
   const creds=()=>({email:email.value.trim(),password:pass.value});
-  card.append(el('h2','Welcome to iGist 👋'),email,pass,
+  card.append(el('h2','Welcome to iGist 👋'),email,pass,user,
     btn('Log in',async()=>{check(await db.auth.signInWithPassword(creds()))}),' ',
     btn('Create account',async()=>{
+      const u=user.value.trim().toLowerCase().replace(/[^a-z0-9_]/g,'');
       if(pass.value.length<8)return toast('Use at least 8 characters');
-      const data=check(await db.auth.signUp(creds()));
-      if(!data.session)toast('Check your email to confirm your account');
+      if(u.length<3)return toast('Pick a username (3+ letters/numbers)');
+      const data=check(await db.auth.signUp({...creds(),options:{data:{username:u,name:u}}}));
+      if(data.session&&data.user){
+        await db.from('profiles').update({username:u,name:u}).eq('id',data.user.id);
+      }else{
+        toast('Check your email to confirm your account');
+      }
     },'plain'));
   view.replaceChildren(card);
 }
@@ -81,6 +87,13 @@ function auth(){
 let onlySaved=false;
 const opened=new Set();
 const avatar=id=>['🦊','🐼','🦁','🐨','🐸','🦉'][parseInt(id.slice(0,2),16)%6];
+function ago(ts){
+  const s=Math.floor((Date.now()-new Date(ts))/1000);
+  if(s<60)return 'just now';
+  if(s<3600)return Math.floor(s/60)+'m ago';
+  if(s<86400)return Math.floor(s/3600)+'h ago';
+  return Math.floor(s/86400)+'d ago';
+}
 async function share(text){
   try{if(navigator.share)await navigator.share({text});else{await navigator.clipboard.writeText(text);toast('Copied')}}
   catch(e){if(e.name!=='AbortError')throw e}
@@ -93,7 +106,24 @@ async function feed(){
   const row=el('div',null,'stories');
   row.append(story('Your story','➕',async()=>upload('story',feed)),...stories.map(s=>story(s.profiles.name,avatar(s.user_id),()=>showStory(s))));
   const box=input('What is happening?','area');box.maxLength=1000;
-  view.replaceChildren(row,box,btn('Post',async()=>{const body=box.value.trim();if(!body)return;check(await db.from('posts').insert({body}));onlySaved=false;await feed()}),' ',
+  let pickedFile=null;
+  const photoPick=el('input');photoPick.type='file';photoPick.accept='image/jpeg,image/png,image/webp';photoPick.hidden=true;
+  const photoBtn=btn('📷 Photo',async()=>photoPick.click(),'plain');
+  photoPick.onchange=()=>{
+    const f=photoPick.files[0];if(!f)return;
+    if(f.size>10*1024*1024)return toast('Choose an image under 10 MB');
+    pickedFile=f;photoBtn.textContent='✅ '+f.name.slice(0,12);
+  };
+  view.replaceChildren(row,box,photoPick,btn('Post',async()=>{
+    const body=box.value.trim();if(!body&&!pickedFile)return;
+    let image_path=null;
+    if(pickedFile){
+      image_path=me.id+'/post_'+Date.now();
+      check(await db.storage.from('media').upload(image_path,pickedFile,{contentType:pickedFile.type}));
+    }
+    check(await db.from('posts').insert({body,image_path}));
+    onlySaved=false;await feed();
+  }),' ',photoBtn,' ',
     btn(onlySaved?'📚 Show all':'🔖 Saved',async()=>{onlySaved=!onlySaved;await feed()},'plain'));
   const list=posts.filter(p=>!onlySaved||p.saves.length);
   if(!list.length)view.append(el('p',onlySaved?'Nothing saved yet.':'No posts yet. Write the first one!'));
@@ -114,7 +144,14 @@ async function feed(){
       btn('📤 Share',()=>share(p.profiles.name+': '+p.body),'plain'),
       btn(saved?'✅ Saved':'🔖 Save',toggle('saves',saved),'plain'));
     if(p.user_id===me.id)bar.append(btn('🗑️',async()=>{if(!confirm('Delete this post?'))return;check(await db.from('posts').delete().eq('id',p.id));await feed()},'plain'));
-    card.append(el('span',avatar(p.user_id),'face'),el('strong',p.profiles.name),el('br'),el('small','@'+p.profiles.username),el('p',p.body),bar,thread);
+    let img=null;
+    if(p.image_path){
+      img=el('img');img.alt='Post photo';
+      db.storage.from('media').createSignedUrl(p.image_path,3600).then(({data})=>{if(data)img.src=data.signedUrl});
+    }
+    card.append(el('span',avatar(p.user_id),'face'),el('strong',p.profiles.name),el('br'),el('small','@'+p.profiles.username+' · '+ago(p.created_at)),el('p',p.body));
+    if(img)card.append(img);
+    card.append(bar,thread);
     view.append(card);
   });
 }
@@ -259,7 +296,9 @@ async function profile(){
   const link=location.href.split('#')[0]+'#u/'+p.username;
   card.append(el('h2','Your profile'),name,user,bio,
     btn('💾 Save',async()=>{
-      check(await db.from('profiles').update({name:name.value.trim(),username:user.value.trim().toLowerCase(),bio:bio.value.trim()}).eq('id',me.id));
+      const cleanUser=user.value.trim().toLowerCase().replace(/[^a-z0-9_]/g,'');
+      if(cleanUser.length<3)return toast('Username must be at least 3 letters/numbers');
+      check(await db.from('profiles').update({name:name.value.trim(),username:cleanUser,bio:bio.value.trim()}).eq('id',me.id));
       toast('Saved');await profile();
     }),' ',
     btn('🔗 Copy profile link',async()=>{await navigator.clipboard.writeText(link);toast('Link copied')},'plain'),
@@ -281,33 +320,4 @@ async function linked(){
   const reel=location.hash.match(/^#r\/(\d+)$/);
   if(reel){mark('reels');return reels(Number(reel[1]))}
   const m=location.hash.match(/^#u\/([a-z0-9_]+)$/);
-  if(!m){mark('feed');return feed()}
-  const mine=start();
-  const p=check(await db.from('profiles').select('*').eq('username',m[1]).maybeSingle());
-  if(mine!==screen)return;
-  if(!p){mark('feed');return feed()}
-  view.replaceChildren(el('h2',p.name),el('p','@'+p.username),el('p',p.bio));
-  if(p.id!==me.id)view.append(btn('💬 Message',()=>chat(p)));
-}
-
-const pages={chats,feed,reels:()=>reels(),profile};
-nav.querySelectorAll('button').forEach(b=>b.onclick=()=>{mark(b.dataset.go);pages[b.dataset.go]().catch(e=>toast(e.message))});
-mark('feed');
-
-if(!window.supabase){view.textContent='Could not load. Check your internet and refresh.'}
-else{
-  db=supabase.createClient('https://sjkxruwdyevanifheiwn.supabase.co','sb_publishable_gAWHII1ouecLsivVrPuZMg_IkMPB-US');
-  db.auth.onAuthStateChange((event,session)=>setTimeout(()=>{
-    const user=session?.user??null;
-    if(user&&me?.id===user.id)return;
-    me=user;
-    if(!me)return auth();
-    nav.hidden=false;linked().catch(e=>toast(e.message));
-  }));
-  db.channel('dm').on('postgres_changes',{event:'INSERT',schema:'public',table:'messages'},()=>openChat?.load().catch(e=>toast(e.message))).subscribe();
-  addEventListener('hashchange',()=>{if(me)linked().catch(e=>toast(e.message))});
-}
-</script>
-<!-- Cloudflare Web Analytics --><script type='module' src='https://static.cloudflareinsights.com/beacon.min.js' data-cf-beacon='{"token": "8178bcfcfba24830b2d9eb0acf49220a"}'></script><!-- End Cloudflare Web Analytics -->
-</body>
-</html>
+  if(!m){mark('feed');return
