@@ -46,7 +46,7 @@ nav button[aria-current]{background:var(--main);color:var(--on)}
 <header><h1>iGist</h1><button id="theme" class="plain"></button></header>
 <main id="view">Loading…</main>
 </div>
-<nav id="nav" hidden><button class="plain" data-go="chats">💬 Chats</button><button class="plain" data-go="feed">✨ Moments</button><button class="plain" data-go="reels">🎬 Reels</button><button class="plain" data-go="profile">👤 Profile</button></nav>
+<nav id="nav" hidden><button class="plain" data-go="feed">🏠 Home</button><button class="plain" data-go="chats">💬 Chats</button><button class="plain" data-go="reels">🎬 Reels</button><button class="plain" data-go="profile">👤 Profile</button></nav>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <script>
 const view=document.getElementById('view'),nav=document.getElementById('nav'),themeBtn=document.getElementById('theme');
@@ -88,9 +88,12 @@ async function share(text){
 async function feed(){
   const mine=start();
   const posts=check(await db.from('posts').select('*,profiles!posts_user_id_fkey(name,username),likes(user_id),saves(user_id),comments(id,body,profiles(name))').order('created_at',{ascending:false}).limit(50));
+  const stories=check(await db.from('media').select('*,profiles!media_user_id_fkey(name)').eq('kind','story').gt('created_at',new Date(Date.now()-864e5).toISOString()).order('id',{ascending:false}).limit(30));
   if(mine!==screen)return;
+  const row=el('div',null,'stories');
+  row.append(story('Your story','➕',async()=>upload('story',feed)),...stories.map(s=>story(s.profiles.name,avatar(s.user_id),()=>showStory(s))));
   const box=input('What is happening?','area');box.maxLength=1000;
-  view.replaceChildren(box,btn('Post',async()=>{const body=box.value.trim();if(!body)return;check(await db.from('posts').insert({body}));onlySaved=false;await feed()}),' ',
+  view.replaceChildren(row,box,btn('Post',async()=>{const body=box.value.trim();if(!body)return;check(await db.from('posts').insert({body}));onlySaved=false;await feed()}),' ',
     btn(onlySaved?'📚 Show all':'🔖 Saved',async()=>{onlySaved=!onlySaved;await feed()},'plain'));
   const list=posts.filter(p=>!onlySaved||p.saves.length);
   if(!list.length)view.append(el('p',onlySaved?'Nothing saved yet.':'No posts yet. Write the first one!'));
@@ -188,8 +191,8 @@ function gistyReply(t){
   if(has(/\btime\b/))return 'It is '+new Date().toLocaleTimeString()+' ⏰';
   if(has(/date|today/))return 'Today is '+new Date().toDateString()+' 📅';
   if(has(/reel/))return 'Tap 🎬 Reels, then Add a reel. Keep it under 20 MB.';
-  if(has(/story|stories/))return 'Go to 💬 Chats and tap Your story ➕';
-  if(has(/post|moment/))return 'Tap ✨ Moments, write your gist, then tap Post.';
+  if(has(/story|stories/))return 'Go to 🏠 Home and tap Your story ➕';
+  if(has(/post|moment/))return 'Tap 🏠 Home, write your gist, then tap Post.';
   if(has(/message|dm|chat/))return 'Go to 💬 Chats and tap a person.';
   if(has(/dark|black|light|theme/))return 'Use the button at the top right 🌓';
   if(has(/profile|username|link/))return 'Open 👤 Profile to edit your details or copy your link.';
@@ -218,14 +221,11 @@ function personButton(p){
 async function chats(){
   const mine=start();
   const people=check(await db.from('profiles').select('*').neq('id',me.id).order('username').limit(100));
-  const stories=check(await db.from('media').select('*,profiles!media_user_id_fkey(name)').eq('kind','story').gt('created_at',new Date(Date.now()-864e5).toISOString()).order('id',{ascending:false}).limit(30));
   if(mine!==screen)return;
-  const row=el('div',null,'stories');
-  row.append(story('Your story','➕',async()=>upload('story',chats)),...stories.map(s=>story(s.profiles.name,avatar(s.user_id),()=>showStory(s))));
   const search=input('🔍 Search people');
   search.oninput=()=>view.querySelectorAll('.person').forEach(p=>p.hidden=!p.textContent.toLowerCase().includes(search.value.toLowerCase()));
   const bot=btn('',botChat,'card person plain');bot.append(el('span','🤖','face'),el('strong','Gisty'),el('br'),el('small','Your mini chat buddy'));
-  view.replaceChildren(row,el('h2','Chats'),search,bot,...people.map(personButton));
+  view.replaceChildren(el('h2','Chats'),search,bot,...people.map(personButton));
   if(!people.length)view.append(el('p','No one else has joined yet.'));
 }
 async function chat(person){
@@ -281,18 +281,18 @@ async function linked(){
   const reel=location.hash.match(/^#r\/(\d+)$/);
   if(reel){mark('reels');return reels(Number(reel[1]))}
   const m=location.hash.match(/^#u\/([a-z0-9_]+)$/);
-  if(!m)return chats();
+  if(!m){mark('feed');return feed()}
   const mine=start();
   const p=check(await db.from('profiles').select('*').eq('username',m[1]).maybeSingle());
   if(mine!==screen)return;
-  if(!p)return chats();
+  if(!p){mark('feed');return feed()}
   view.replaceChildren(el('h2',p.name),el('p','@'+p.username),el('p',p.bio));
   if(p.id!==me.id)view.append(btn('💬 Message',()=>chat(p)));
 }
 
 const pages={chats,feed,reels:()=>reels(),profile};
 nav.querySelectorAll('button').forEach(b=>b.onclick=()=>{mark(b.dataset.go);pages[b.dataset.go]().catch(e=>toast(e.message))});
-mark('chats');
+mark('feed');
 
 if(!window.supabase){view.textContent='Could not load. Check your internet and refresh.'}
 else{
